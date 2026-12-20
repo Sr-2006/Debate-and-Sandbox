@@ -1,8 +1,18 @@
 @echo off
-setlocal
+setlocal enabledelayedexpansion
 title Auto-SRE Laptop 2 Demo Runtime
 
-cd /d "C:\Users\Shashank\OneDrive\Desktop\Smart horizon hackathon"
+cd /d "%~dp0"
+
+if exist "laptop2.env" (
+    for /f "usebackq tokens=1,* delims==" %%A in ("laptop2.env") do (
+        set "LINE_KEY=%%A"
+        if not "!LINE_KEY!"=="" if not "!LINE_KEY:~0,1!"=="#" (
+            if not defined %%A set "%%A=%%B"
+        )
+    )
+)
+if not defined AUTOSRE_NATS_URL set "AUTOSRE_NATS_URL=nats://127.0.0.1:4222"
 
 echo ============================================================
 echo        AUTO-SRE LAPTOP 2 - DEMO STARTUP
@@ -133,7 +143,7 @@ REM 6. Start always-hot Laptop 2 execution service
 REM ------------------------------------------------------------
 echo [6/6] Starting Laptop 2 receiver + processing worker...
 
-start "Auto-SRE Laptop2 Engine" cmd /k "python scripts\laptop2_engine_service.py --nats-url nats://172.51.154.253:4222"
+start "Auto-SRE Laptop2 Engine" cmd /k "python scripts\laptop2_engine_service.py --nats-url %AUTOSRE_NATS_URL%"
 
 echo.
 echo ============================================================
@@ -145,7 +155,7 @@ echo   Docker                  : RUNNING
 echo   Shadow PostgreSQL       : shadow-postgres-db
 echo   Ollama                  : RUNNING
 echo   Debate model            : qwen2.5:3b
-echo   NATS broker             : 172.51.154.253:4222
+echo   NATS broker             : %AUTOSRE_NATS_URL%
 echo   Incident receiver       : SUPERVISED
 echo   Processing worker       : SUPERVISED
 echo.

@@ -515,7 +515,7 @@ def test_identity_mismatch_blocks_pipeline_and_publish(test_env):
 
 def test_nats_url_propagated_to_publisher(test_env):
     """Verify configured NATS URL is passed to Laptop2ResultPublisher without localhost fallback."""
-    explicit_nats_url = "nats://172.51.154.253:4222"
+    explicit_nats_url = "nats://10.0.0.2:4222"
     worker = Laptop2ProcessingWorker(
         state_db_path=test_env["db_path"],
         nats_url=explicit_nats_url

@@ -51,7 +51,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("Laptop2Supervisor")
 
-DEFAULT_NATS_URL = os.environ.get("AUTOSRE_NATS_URL", "nats://172.51.154.253:4222")
+DEFAULT_NATS_URL = os.environ.get("AUTOSRE_NATS_URL", "nats://127.0.0.1:4222")
 DEFAULT_STATE_DB = "runtime/transport.db"
 DEFAULT_LOCK_FILE = "runtime/laptop2_engine_service.lock"
 HEARTBEAT_INTERVAL_SECONDS = 5.0

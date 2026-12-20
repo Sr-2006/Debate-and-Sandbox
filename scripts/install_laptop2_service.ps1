@@ -8,12 +8,12 @@
   installation succeeds seamlessly with or without Administrator elevation.
 
 .EXAMPLE
-  .\scripts\install_laptop2_service.ps1 -NatsUrl "nats://172.51.154.253:4222"
+  .\scripts\install_laptop2_service.ps1 -NatsUrl "nats://127.0.0.1:4222"
 #>
 
 [CmdletBinding()]
 param(
-    [string]$NatsUrl = "nats://172.51.154.253:4222",
+    [string]$NatsUrl = $(if ($env:AUTOSRE_NATS_URL) { $env:AUTOSRE_NATS_URL } else { "nats://127.0.0.1:4222" }),
     [string]$TaskName = "AutoSRE_Laptop2_Service",
     [switch]$StartImmediately = $true
 )

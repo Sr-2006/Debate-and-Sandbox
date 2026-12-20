@@ -12,3 +12,5 @@ output/*
 rl_engine/models/*.json
 rl_engine/outbox/*.json
 runtime/*
+
+laptop2.env
