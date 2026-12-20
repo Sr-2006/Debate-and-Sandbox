@@ -14,3 +14,4 @@ rl_engine/outbox/*.json
 runtime/*
 
 laptop2.env
+.venv/

@@ -25,6 +25,8 @@ SAMPLE_INPUT_PAYLOAD_HASH = "4792cf0966aece1aed1724ac89b12a63bd862da7cfd25725144
 @pytest.fixture
 def target_report():
     """Loads the exact target report from disk."""
+    if not os.path.exists(TARGET_REPORT_PATH):
+        pytest.skip(f"Local report artifact not present: {TARGET_REPORT_PATH}")
     with open(TARGET_REPORT_PATH, "r", encoding="utf-8") as f:
         return json.load(f)
 
