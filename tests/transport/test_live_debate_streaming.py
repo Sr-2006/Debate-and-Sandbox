@@ -28,7 +28,7 @@ def test_debate_manager_emits_events_and_isolates_callback_errors():
          patch("debate.debate_manager.Optimist") as MockOpt, \
          patch("debate.debate_manager.Critic") as MockCrit, \
          patch("debate.debate_manager.FactChecker") as MockFC, \
-         patch("debate.debate_manager.Orchestrator"), \
+         patch("debate.debate_manager.Orchestrator") as MockOrch, \
          patch("debate.debate_manager.calculate_deterministic_confidence") as mock_score, \
          patch("debate.debate_manager.DebateLogger") as MockLogger:
 
@@ -45,6 +45,24 @@ def test_debate_manager_emits_events_and_isolates_callback_errors():
                 return_value={"prompt": "p", "response": fake_resp, "latency": 0.12}
             )
 
+        MockOrch.return_value.synthesize_detailed_async = AsyncMock(
+            return_value={
+                "solution": {
+                    "primary_component": "postgres-db",
+                    "consensus_rc": "PostgreSQL connection pool exhausted",
+                    "confidence": 0.9,
+                    "intent": {
+                        "intent_type": "postgres.setting.update",
+                        "mode": "MUTATE_REVERSIBLE",
+                        "target_ref": {"kind": "database", "canonical_name": "postgres-db"},
+                        "parameters": {"setting_name": "max_connections", "value": "200"},
+                    },
+                },
+                "confidence_score": 0.9,
+                "prompt": "p",
+                "latency": 0.1,
+            }
+        )
         mock_score.return_value = (
             90.0,
             {
@@ -180,3 +198,28 @@ def test_live_stream_publisher_counts_failed_publishes():
     asyncio.run(run())
     assert stream_pub.seq == 3
     assert stream_pub.failed_count == 2
+
+
+def test_orchestrator_maps_demo_scenarios_to_phase4_intents():
+    """Orchestrator.map_to_phase4_intent maps unmapped worker intents for DB pool & service latency."""
+    import sys
+    debate_dir = REPO_ROOT / "debate"
+    if str(debate_dir) not in sys.path:
+        sys.path.insert(0, str(debate_dir))
+    from orchestrator import Orchestrator
+
+    pg_sol = {"primary_component": "postgres-db", "intent": {"intent_type": "workload.replicas.scale", "target_ref": {"kind": "container", "canonical_name": "postgres-db"}, "parameters": {}}}
+    pg_res = Orchestrator.map_to_phase4_intent(
+        pg_sol,
+        {"fact_checker": {"catalog_intent": 'workload.resources.patch: {"service":"postgres-db","resource":"max_connections","value":200}', "rca": "PostgreSQL connection pool exhaustion"}},
+    )
+    assert pg_res["intent"]["intent_type"] == "postgres.setting.update"
+    assert pg_res["intent"]["target_ref"]["canonical_name"] == "postgres-db"
+
+    pay_sol = {"primary_component": "payment-service", "intent": {"intent_type": "NO_SUPPORTED_ACTION", "target_ref": {"kind": "container", "canonical_name": "payment-service"}, "parameters": {}}}
+    pay_res = Orchestrator.map_to_phase4_intent(
+        pay_sol,
+        {"optimist": {"primary_component": "payment-service", "rca": "High latency on payment-service"}},
+    )
+    assert pay_res["intent"]["intent_type"] == "container.restart"
+    assert pay_res["intent"]["target_ref"]["canonical_name"] == "payment-service"

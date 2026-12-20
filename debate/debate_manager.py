@@ -286,6 +286,8 @@ class DebateManager:
                     print("[PHASE3 FAILURE] All agents failed. Status: PHASE3_FAILED | Confidence: 0.0")
                     break
 
+            orchestration_result = await self.orchestrator.synthesize_detailed_async(lean_header, agent_responses)
+            orch_time = orchestration_result.get("latency", 0.0)
 
             phase3_status = "COMPLETED"
             # STEP 1: Calculate Raw Deterministic Confidence Score & Safety Veto Check

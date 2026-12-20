@@ -851,10 +851,6 @@ def run_single_problem(
         or raw_problem.get("incident_event", {}).get("incident_id")
         or os.path.splitext(os.path.basename(problem_path))[0]
     )
-    if "_" in case_id:
-        parts = case_id.split("_")
-        if parts[0] == "case" and len(parts) >= 2 and parts[1].isdigit():
-            case_id = f"case_{parts[1]}"
 
     print(f"\n=======================================================")
     print(f"  RUNNING MVP PIPELINE: [{case_id}] ({os.path.basename(problem_path)})")

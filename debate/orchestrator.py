@@ -37,6 +37,8 @@ class Orchestrator:
                 "root_cause": (response.get("rca") or response.get("triage") or response.get("logic") or ""),
                 "confidence": response.get("confidence", response.get("conf", 0.0)),
                 "evidence": response.get("evidence") or response.get("evidence_anchors") or [],
+                "catalog_intent": response.get("catalog_intent") or "",
+                "action_commands": response.get("action_commands") or [],
                 "triage": response.get("triage") or "",
                 "safety_flag": bool(response.get("safety_violation")),
             }
@@ -108,6 +110,14 @@ class Orchestrator:
             pass
 
         parsed["primary_component"] = primary_component
+        if not parsed.get("consensus_rc") and parsed.get("root_cause"):
+            parsed["consensus_rc"] = parsed["root_cause"]
+        if not parsed.get("final_rca") and parsed.get("root_cause"):
+            parsed["final_rca"] = parsed["root_cause"]
+        if not parsed.get("final_triage") and parsed.get("problem_summary"):
+            parsed["final_triage"] = parsed["problem_summary"]
+        if not parsed.get("final_stab") and parsed.get("human_recommendation"):
+            parsed["final_stab"] = parsed["human_recommendation"]
         parsed["intent"] = {
             "intent_type": intent_type,
             "mode": intent.get("mode", capabilities.get(intent_type, {}).get("mode", "OBSERVE")),
@@ -118,6 +128,67 @@ class Orchestrator:
             "parameters": intent.get("parameters", {}) if isinstance(intent.get("parameters"), dict) else {}
         }
         return parsed
+
+    @staticmethod
+    def map_to_phase4_intent(parsed_solution: dict, responses: dict, problem_header: str = "") -> dict:
+        """Map demo scenario debate intents/commands to Phase 4 typed MVP capabilities."""
+        intent = parsed_solution.get("intent") or {}
+        intent_type = intent.get("intent_type", "NO_SUPPORTED_ACTION")
+        phase4_supported = {"postgres.setting.update", "container.restart", "redis.eviction_policy.update"}
+        if intent_type in phase4_supported:
+            return parsed_solution
+
+        worker_texts = []
+        worker_comps = []
+        for resp in (responses or {}).values():
+            if not isinstance(resp, dict):
+                continue
+            for key in ("catalog_intent", "rca", "triage", "logic", "primary_component", "component"):
+                val = resp.get(key)
+                if isinstance(val, str) and val.strip():
+                    worker_texts.append(val.lower())
+            comp = resp.get("primary_component") or resp.get("component")
+            if isinstance(comp, str) and comp.strip() and comp.lower() != "unknown":
+                worker_comps.append(comp.strip().lower())
+            cmds = resp.get("action_commands") or []
+            if isinstance(cmds, list):
+                worker_texts.extend(str(c).lower() for c in cmds)
+
+        combined = " ".join(worker_texts + [str(problem_header).lower(), str(parsed_solution.get("root_cause", "")).lower()])
+        comp_hint = (parsed_solution.get("primary_component") or (worker_comps[0] if worker_comps else "") or "").lower()
+
+        if "postgres" in comp_hint or ("postgres" in combined and ("connection" in combined or "max_connections" in combined or "pool" in combined)):
+            parsed_solution["primary_component"] = "postgres-db"
+            parsed_solution["intent"] = {
+                "intent_type": "postgres.setting.update",
+                "mode": "MUTATE_REVERSIBLE",
+                "target_ref": {"kind": "database", "canonical_name": "postgres-db"},
+                "parameters": {"setting_name": "max_connections", "value": "200"},
+            }
+            return parsed_solution
+
+        if "redis" in comp_hint or ("redis" in combined and ("evict" in combined or "oom" in combined or "maxmemory" in combined)):
+            parsed_solution["primary_component"] = "redis-cache" if "redis-cache" in combined else "redis"
+            parsed_solution["intent"] = {
+                "intent_type": "redis.eviction_policy.update",
+                "mode": "MUTATE_REVERSIBLE",
+                "target_ref": {"kind": "cache", "canonical_name": parsed_solution["primary_component"]},
+                "parameters": {"policy": "allkeys-lru"},
+            }
+            return parsed_solution
+
+        for svc in ("payment-service", "order-service", "auth-service", "api-gateway", "user-service"):
+            if svc in comp_hint or svc in combined:
+                parsed_solution["primary_component"] = svc
+                parsed_solution["intent"] = {
+                    "intent_type": "container.restart",
+                    "mode": "MUTATE_REVERSIBLE",
+                    "target_ref": {"kind": "container", "canonical_name": svc},
+                    "parameters": {},
+                }
+                return parsed_solution
+
+        return parsed_solution
 
     async def synthesize_detailed_async(self, problem_header: str, responses: dict) -> dict:
         """Synthesize agent responses asynchronously using lean context payload in Native JSON mode."""
@@ -169,6 +240,8 @@ class Orchestrator:
             else:
                 # Still unmapped -> set NO_SUPPORTED_ACTION without guessing
                 parsed_solution["intent"]["intent_type"] = "NO_SUPPORTED_ACTION"
+
+        parsed_solution = self.map_to_phase4_intent(parsed_solution, responses, problem_header)
 
         conf_score = parsed_solution.get("confidence", 0.75)
         return {
