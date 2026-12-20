@@ -80,7 +80,7 @@ def test_live_stream_event_publisher_sequence_lineage_and_schemas():
         return MagicMock(stream="AUTOSRE", seq=len(published))
 
     pub = MagicMock()
-    pub.publish = AsyncMock(side_effect=_publish)
+    pub.publish_event = AsyncMock(side_effect=_publish)
 
     stream_pub = LiveStreamEventPublisher(
         publisher=pub,

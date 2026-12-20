@@ -104,7 +104,7 @@ class LiveStreamEventPublisher:
         if not self.publisher:
             return
         try:
-            await self.publisher.publish(subject, envelope)
+            await self.publisher.publish_event(subject, envelope)
         except Exception as exc:
             logger.warning(f"Failed to stream {subject} (seq={self.seq}): {exc}")
 
