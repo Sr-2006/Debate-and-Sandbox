@@ -223,3 +223,50 @@ def test_orchestrator_maps_demo_scenarios_to_phase4_intents():
     )
     assert pay_res["intent"]["intent_type"] == "container.restart"
     assert pay_res["intent"]["target_ref"]["canonical_name"] == "payment-service"
+
+
+def test_phase4_without_fault_setup_reports_not_applicable(monkeypatch):
+    """When fault_setup is NOT_RUN, shadow verification must report NOT_APPLICABLE, never PASSED."""
+    monkeypatch.delenv("DEBATE_MOCK_LLM", raising=False)
+    shadow_dir = REPO_ROOT / "Arse_shadow"
+    import sys
+    if str(shadow_dir) not in sys.path:
+        sys.path.insert(0, str(shadow_dir))
+    from shadow_sandbox.run_pipeline import run_phase4_pipeline
+
+    stages = []
+    from run_mvp_pipeline import build_action_proposed
+    envelope = build_action_proposed("case_11", {
+        "status": "COMPLETED",
+        "phase3_status": "COMPLETED",
+        "confidence_score": 92.0,
+        "execution_tier": "TIER_1_AUTONOMOUS_EXECUTION",
+        "safety_violation": False,
+        "solution": {
+            "primary_component": "postgres-db",
+            "confidence": 0.92,
+            "evidence_refs": ["FATAL [postgres-db]"],
+            "root_cause": "PostgreSQL connection pool exhaustion",
+            "intent": {
+                "intent_type": "postgres.setting.update",
+                "mode": "MUTATE_REVERSIBLE",
+                "target_ref": {"kind": "database", "canonical_name": "postgres-db"},
+                "parameters": {"setting_name": "max_connections", "value": "200"},
+            },
+        },
+    })
+
+    fake_exec = MagicMock()
+    fake_exec.execute.return_value = {"success": True, "output": "SUCCESS: 100"}
+    fake_verifier = MagicMock()
+    fake_verifier.verify.return_value = {"passed": True}
+    with patch("shadow_sandbox.attestation.attest_shadow_environment", return_value=(True, "ATTESTED", "ok")), \
+         patch("shadow_sandbox.run_pipeline.get_executor", return_value=fake_exec), \
+         patch("shadow_sandbox.run_pipeline.get_verifier", return_value=fake_verifier):
+        res = run_phase4_pipeline(envelope, fault_spec=None, on_event=lambda t, d: stages.append((t, d)))
+
+    assert res["status"] == "VERIFICATION_NOT_APPLICABLE"
+    assert res["verification"]["status"] == "NOT_APPLICABLE"
+    assert res["verification"]["passed"] is False
+    ver_stages = [d for t, d in stages if d.get("stage") == "verification"]
+    assert ver_stages and ver_stages[0]["status"] == "NOT_APPLICABLE"

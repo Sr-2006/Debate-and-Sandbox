@@ -31,7 +31,11 @@ class EventPublisher:
         """Establishes connection to NATS broker and initializes JetStream context."""
         if self.nc and not self.nc.is_closed:
             return
-        self.nc = await nats.connect(self.nats_url, connect_timeout=self.connect_timeout)
+        self.nc = await nats.connect(
+            self.nats_url,
+            connect_timeout=self.connect_timeout,
+            max_reconnect_attempts=2,
+        )
         self.js = self.nc.jetstream()
 
     async def publish_event(

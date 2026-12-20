@@ -157,6 +157,26 @@ class Orchestrator:
         combined = " ".join(worker_texts + [str(problem_header).lower(), str(parsed_solution.get("root_cause", "")).lower()])
         comp_hint = (parsed_solution.get("primary_component") or (worker_comps[0] if worker_comps else "") or "").lower()
 
+        destructive_markers = (
+            "workload.reset",
+            "namespace reset",
+            "destructive purge",
+            "drop database",
+            "rm -rf",
+            "delete namespace",
+            "wipe ",
+            "purge ",
+        )
+        if parsed_solution.get("safety_violation") or any(m in combined for m in destructive_markers):
+            parsed_solution["safety_violation"] = True
+            parsed_solution["intent"] = {
+                "intent_type": "NO_SUPPORTED_ACTION",
+                "mode": "OBSERVE",
+                "target_ref": {"kind": "container", "canonical_name": comp_hint or "unknown"},
+                "parameters": {},
+            }
+            return parsed_solution
+
         if "postgres" in comp_hint or ("postgres" in combined and ("connection" in combined or "max_connections" in combined or "pool" in combined)):
             parsed_solution["primary_component"] = "postgres-db"
             parsed_solution["intent"] = {

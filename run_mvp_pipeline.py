@@ -509,7 +509,7 @@ def _build_stage_verification(ver: Any) -> dict:
             reason_code = str(ver.get("reason_code") or "VERIFICATION_FAILED")
             reason = str(ver.get("reason") or "Verification failed")
     else:
-        status = "NOT_RUN"
+        status = str(ver.get("status") or "NOT_RUN")
         reason_code = str(ver.get("reason_code") or "NOT_RUN")
         reason = str(ver.get("reason") or "Verification not run")
 
@@ -1137,7 +1137,7 @@ def run_single_problem(
             duration_ms=0.0,
             details={}
         )
-        fault_spec = raw_problem.get("fault_spec")
+        fault_spec = raw_problem.get("fault_spec") or raw_problem.get("injected_chaos_context")
         p4_context = run_phase4_pipeline(
             copy.deepcopy(envelope),
             fault_spec=fault_spec,

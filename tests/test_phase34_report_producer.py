@@ -339,8 +339,8 @@ def test_coordinator_smoke_test(tmp_path):
     res = run_single_problem(problem_file, reports_base_dir=str(tmp_path))
 
     verif_id = res["verification_run_id"]
-    json_path = tmp_path / verif_id / "cases" / "case_01" / "phase34_report.json"
-    md_path = tmp_path / verif_id / "cases" / "case_01" / "phase34_report.md"
+    json_path = tmp_path / verif_id / "cases" / "case_01_semantic_consensus" / "phase34_report.json"
+    md_path = tmp_path / verif_id / "cases" / "case_01_semantic_consensus" / "phase34_report.md"
 
     assert json_path.exists()
     assert md_path.exists()
@@ -359,7 +359,7 @@ def test_coordinator_smoke_test(tmp_path):
     assert data["learning"]["reward"] is None
     assert data["learning"]["sample_weight"] == 0.0
     assert data["final_summary"]["problem_resolved_in_sandbox"] is False
-    events_path = tmp_path / verif_id / "cases" / "case_01" / "phase34_events.jsonl"
+    events_path = tmp_path / verif_id / "cases" / "case_01_semantic_consensus" / "phase34_events.jsonl"
     assert events_path.exists()
     assert "PHASE34_EVENT_LOG_NOT_EMITTED_PHASE3" not in data["integrity"]["errors"]
     assert len(data["integrity"]["event_log_hash"]) == 64

@@ -356,24 +356,51 @@ def run_phase4_pipeline(
     verifier = get_verifier(verifier_name, is_simulated=simulated_flag)
 
 
-    # Optional Fault Injection if fault_spec provided
+    # Optional Fault Injection if fault_spec or injected_chaos_context provided
     fault_info = {"injected": False}
-    if fault_spec and isinstance(fault_spec, dict) and fault_spec.get("fault_type"):
-        fault_agent = FaultSelectionAgent()
-        primitive = fault_spec.get("fault_type")
-        f_params = fault_spec.get("parameters", {})
-        try:
-            recover_all(shadow_target)
-            before_state = fault_agent.execute_fault_primitive(shadow_target, primitive, f_params)
-            log_fault_event(incident_id, primitive, shadow_target, f_params, before_state, active=True)
-            fault_info = {"injected": True, "primitive": primitive, "parameters": f_params, "initial_state": before_state}
-        except Exception as e:
-            fault_info = {"injected": False, "error": str(e)}
+    raw_fault = fault_spec or v2_envelope.get("fault_spec") or v2_envelope.get("injected_chaos_context")
+    if raw_fault and isinstance(raw_fault, dict):
+        chaos_name = str(
+            raw_fault.get("fault_type")
+            or raw_fault.get("chaos_fault_name")
+            or raw_fault.get("fault_name")
+            or ""
+        ).strip().lower()
+        f_params = dict(raw_fault.get("parameters") or raw_fault.get("params") or {})
+        primitive = None
+        if chaos_name in ("apply_resource_exhaustion", "apply_queue_pressure", "apply_latency", "apply_process_disruption"):
+            primitive = chaos_name
+        elif chaos_name in ("pause_container", "kill_container", "restart_container"):
+            primitive = "apply_process_disruption"
+            f_params.setdefault("mode", "pause" if chaos_name == "pause_container" else "restart")
+        elif chaos_name in ("network_latency", "http_slow"):
+            primitive = "apply_latency"
+            f_params.setdefault("delay_ms", int(f_params.get("delayMs", 500)))
+        elif chaos_name in ("cpu_throttle", "memory_limit", "postgres_connection_pressure", "http_exhaust_pool"):
+            primitive = "apply_resource_exhaustion"
+            if chaos_name in ("postgres_connection_pressure", "http_exhaust_pool") and shadow_target == "shadow-postgres-db":
+                f_params.setdefault("resource_type", "postgres_connections")
+            elif chaos_name == "memory_limit":
+                f_params.setdefault("resource_type", "memory_limit")
+            elif chaos_name == "cpu_throttle":
+                f_params.setdefault("resource_type", "cpu_throttle")
+        elif chaos_name == "rabbitmq_backlog":
+            primitive = "apply_queue_pressure"
+
+        if primitive:
+            fault_agent = FaultSelectionAgent()
+            try:
+                recover_all(shadow_target)
+                before_state = fault_agent.execute_fault_primitive(shadow_target, primitive, f_params)
+                log_fault_event(incident_id, primitive, shadow_target, f_params, before_state, active=True)
+                fault_info = {"injected": True, "primitive": primitive, "parameters": f_params, "initial_state": before_state}
+            except Exception as e:
+                fault_info = {"injected": False, "error": str(e)}
     _emit_stage(
         "fault_setup",
         "INJECTED" if fault_info.get("injected") else "NOT_RUN",
         "INJECTED" if fault_info.get("injected") else "NO_FAULT_SPEC",
-        attempted=bool(fault_spec and isinstance(fault_spec, dict) and fault_spec.get("fault_type")),
+        attempted=bool(raw_fault and isinstance(raw_fault, dict) and (raw_fault.get("fault_type") or raw_fault.get("chaos_fault_name") or raw_fault.get("fault_name"))),
     )
 
     # Capture before_observations
@@ -472,18 +499,46 @@ def run_phase4_pipeline(
     ver_res = verifier.verify(shadow_target, intent_type, parameters, exec_res)
     if isinstance(ver_res, dict):
         ver_res["attempted"] = True
-    passed = bool(ver_res.get("passed", False))
-    _emit_stage(
-        "verification",
-        "PASSED" if passed else "FAILED",
-        "VERIFIED" if passed else "VERIFICATION_FAILED",
-        attempted=True,
-    )
+    raw_passed = bool(ver_res.get("passed", False))
 
-    rollback_info = {"attempted": False, "result": None}
-    final_status = "SIMULATION_VERIFIED" if simulated_flag else "SANDBOX_VERIFIED"
+    if raw_passed and not simulated_flag and mode != "OBSERVE" and not fault_info.get("injected"):
+        ver_res = {
+            "passed": False,
+            "status": "NOT_APPLICABLE",
+            "reason_code": "NO_FAULT_INJECTED",
+            "reason": "fault_setup was not executed; shadow verification is NOT_APPLICABLE",
+            "attempted": False,
+        }
+        _emit_stage(
+            "verification",
+            "NOT_APPLICABLE",
+            "NO_FAULT_INJECTED",
+            attempted=False,
+        )
+        rollback_info = {
+            "attempted": False,
+            "status": "NOT_REQUIRED",
+            "reason_code": "NO_FAULT_INJECTED",
+            "reason": "No fault injected; rollback not required",
+            "result": None,
+        }
+        final_status = "VERIFICATION_NOT_APPLICABLE"
+        passed = False
+    else:
+        passed = raw_passed
+        _emit_stage(
+            "verification",
+            "PASSED" if passed else "FAILED",
+            "VERIFIED" if passed else "VERIFICATION_FAILED",
+            attempted=True,
+        )
 
-    if passed:
+        rollback_info = {"attempted": False, "result": None}
+        final_status = "SIMULATION_VERIFIED" if simulated_flag else "SANDBOX_VERIFIED"
+
+    if raw_passed and not simulated_flag and mode != "OBSERVE" and not fault_info.get("injected"):
+        pass
+    elif passed:
         final_status = "SIMULATION_VERIFIED" if simulated_flag else "SANDBOX_VERIFIED"
         rollback_info = {
             "attempted": False,
