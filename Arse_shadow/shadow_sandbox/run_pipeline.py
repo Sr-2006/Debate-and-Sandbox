@@ -366,6 +366,23 @@ def run_phase4_pipeline(
             or raw_fault.get("fault_name")
             or ""
         ).strip().lower()
+        if not chaos_name and isinstance(raw_fault.get("active_infrastructure_mutations"), str):
+            mut_text = raw_fault["active_infrastructure_mutations"].lower()
+            for candidate in (
+                "pause_container",
+                "http_exhaust_pool",
+                "network_latency",
+                "http_slow",
+                "cpu_throttle",
+                "memory_limit",
+                "rabbitmq_backlog",
+                "postgres_connection_pressure",
+                "kill_container",
+                "restart_container",
+            ):
+                if candidate in mut_text:
+                    chaos_name = candidate
+                    break
         f_params = dict(raw_fault.get("parameters") or raw_fault.get("params") or {})
         primitive = None
         if chaos_name in ("apply_resource_exhaustion", "apply_queue_pressure", "apply_latency", "apply_process_disruption"):

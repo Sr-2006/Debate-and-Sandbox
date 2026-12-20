@@ -183,7 +183,9 @@ def _build_phase3_section(p3_res: dict, dm: DebateManager, sol: dict) -> dict:
         safety_dict = {
             "status": "SAFETY_VIOLATION",
             "veto_applied": True,
-            "reason": scoring_meta.get("veto_reason", "Safety veto triggered")
+            "reason": scoring_meta.get("veto_reason", "Safety veto triggered"),
+            "blocked_command": scoring_meta.get("blocked_command"),
+            "veto_layer": scoring_meta.get("veto_layer") or "defensive_shell",
         }
     elif safety_evaluated:
         safety_dict = {"status": "PASS", "veto_applied": False}

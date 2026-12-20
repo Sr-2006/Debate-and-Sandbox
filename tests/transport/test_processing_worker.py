@@ -513,8 +513,9 @@ def test_identity_mismatch_blocks_pipeline_and_publish(test_env):
         assert state["last_error_code"] == "INPUT_IDENTITY_MISMATCH"
 
 
-def test_nats_url_propagated_to_publisher(test_env):
+def test_nats_url_propagated_to_publisher(test_env, monkeypatch):
     """Verify configured NATS URL is passed to Laptop2ResultPublisher without localhost fallback."""
+    monkeypatch.setenv("AUTOSRE_NATS_MAX_RECONNECT", "2")
     explicit_nats_url = "nats://10.0.0.2:4222"
     worker = Laptop2ProcessingWorker(
         state_db_path=test_env["db_path"],

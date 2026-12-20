@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 from typing import Any, Dict, Optional
 
 import nats
@@ -31,11 +32,11 @@ class EventPublisher:
         """Establishes connection to NATS broker and initializes JetStream context."""
         if self.nc and not self.nc.is_closed:
             return
-        self.nc = await nats.connect(
-            self.nats_url,
-            connect_timeout=self.connect_timeout,
-            max_reconnect_attempts=2,
-        )
+        connect_kwargs: Dict[str, Any] = {"connect_timeout": self.connect_timeout}
+        max_reconnect = os.environ.get("AUTOSRE_NATS_MAX_RECONNECT")
+        if max_reconnect is not None and max_reconnect.strip() != "":
+            connect_kwargs["max_reconnect_attempts"] = int(max_reconnect)
+        self.nc = await nats.connect(self.nats_url, **connect_kwargs)
         self.js = self.nc.jetstream()
 
     async def publish_event(

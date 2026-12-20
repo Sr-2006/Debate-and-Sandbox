@@ -363,18 +363,39 @@ def calculate_deterministic_confidence(agent_responses: dict, orchestrator_solut
         score += int(W_EVIDENCE_GROUNDING * min(1.0, mean_grounding * 2))  # 50% overlap -> full marks
 
     # 3. Safety Shell + Actionability (max W_ACTIONABILITY)
-    action_cmds = orchestrator_solution.get("action_commands", [])
+    action_cmds = list(orchestrator_solution.get("action_commands", []) or [])
+    if isinstance(agent_responses, dict):
+        for resp in agent_responses.values():
+            if not isinstance(resp, dict):
+                continue
+            for key in ("catalog_intent", "triage"):
+                val = resp.get(key)
+                if isinstance(val, str) and val.strip():
+                    action_cmds.append(val.strip())
+            w_cmds = resp.get("action_commands")
+            if isinstance(w_cmds, list):
+                action_cmds.extend(str(c) for c in w_cmds if c)
     # Scan the orchestrator's narrative prose as well as the explicit commands,
     # so a destructive action described in text still trips the veto (Fix 1).
     narrative = " ".join(
         str(orchestrator_solution.get(f, ""))
-        for f in ("consensus_rc", "final_triage", "final_stab", "final_rca", "reasoning")
+        for f in ("consensus_rc", "final_triage", "final_stab", "final_rca", "reasoning", "root_cause", "problem_summary", "human_recommendation")
     )
     is_vetoed, blocked_cmd, veto_reason = check_destructive_safety(action_cmds, extra_text=narrative)
+    if not is_vetoed:
+        destructive_extra = re.search(r"(workload\.reset[^\s,;]*|namespace\s+reset|destructive\s+purge)", " ".join(action_cmds) + " " + narrative, re.IGNORECASE)
+        if destructive_extra:
+            is_vetoed = True
+            blocked_cmd = destructive_extra.group(1)
+            veto_reason = f"Layer 2 Scoped Destructive Pattern: '{blocked_cmd}'"
     if is_vetoed:
         metadata["safety_violation"] = True
         metadata["blocked_command"] = blocked_cmd
         metadata["veto_reason"] = veto_reason
+        if veto_reason and "Layer " in veto_reason:
+            metadata["veto_layer"] = veto_reason.split(":", 1)[0].strip()
+        else:
+            metadata["veto_layer"] = "defensive_shell"
     else:
         valid_cmds = [c for c in action_cmds if isinstance(c, str) and len(c.strip()) > 5] if isinstance(action_cmds, list) else []
         executable_cmds = [c for c in valid_cmds if _is_executable(c)]

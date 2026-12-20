@@ -128,8 +128,12 @@ def build_phase34_completed_event(
     safety_obj = phase_3.get("safety")
     if isinstance(safety_obj, dict):
         safety_status = safety_obj.get("status", "UNKNOWN")
+        blocked_command = safety_obj.get("blocked_command")
+        veto_layer = safety_obj.get("veto_layer")
     else:
         safety_status = phase_3.get("safety_status", "UNKNOWN")
+        blocked_command = phase_3.get("blocked_command")
+        veto_layer = phase_3.get("veto_layer")
 
     selected_intent = phase_3.get("selected_intent")
     if selected_intent and isinstance(selected_intent, dict):
@@ -195,6 +199,8 @@ def build_phase34_completed_event(
             "confidence_score": conf_score,
             "orchestrator_decision": str(phase_3.get("orchestrator_decision", "UNKNOWN")),
             "safety_status": str(safety_status),
+            "blocked_command": blocked_command,
+            "veto_layer": veto_layer,
             "selected_intent": clean_intent
         },
         "rl_advisory": {
