@@ -117,3 +117,35 @@ def test_live_stream_event_publisher_sequence_lineage_and_schemas():
     jsonschema.validate(e1, p3_schema)
     jsonschema.validate(e2, p3_schema)
     jsonschema.validate(e3, p4_schema)
+
+
+def test_subprocess_stream_parser_ignores_midline_and_invalid_json(tmp_path):
+    """_run_pipeline_subprocess only parses lines starting at column 0 with [STREAM_EVENT] and valid JSON."""
+    from transport.processing_worker import Laptop2ProcessingWorker
+
+    worker = Laptop2ProcessingWorker(state_db_path=str(tmp_path / "db.sqlite"))
+    fake_stdout = "\n".join([
+        'normal log containing [STREAM_EVENT] {"type":"agent_turn","data":{"agent":"fake"}} mid-line',
+        '[STREAM_EVENT] {not-valid-json',
+        '[STREAM_EVENT] {"type":"agent_turn","data":{"agent":"optimist","note":"utf8-✓"}}',
+    ]) + "\n"
+
+    fake_proc = MagicMock()
+    fake_proc.stdout = iter(fake_stdout.splitlines(keepends=True))
+    fake_proc.stderr = MagicMock()
+    fake_proc.stderr.read.return_value = ""
+    fake_proc.wait.return_value = 0
+
+    captured = []
+    with patch("transport.processing_worker.subprocess.Popen", return_value=fake_proc) as mock_popen:
+        rc, _, _, _ = worker._run_pipeline_subprocess(
+            "dummy.json",
+            on_stream_event=lambda t, d: captured.append((t, d)),
+        )
+
+    assert rc == 0
+    assert captured == [("agent_turn", {"agent": "optimist", "note": "utf8-✓"})]
+    _, kwargs = mock_popen.call_args
+    assert kwargs["env"]["PYTHONUNBUFFERED"] == "1"
+    assert kwargs["env"]["PYTHONIOENCODING"] == "utf-8"
+    assert kwargs["encoding"] == "utf-8"

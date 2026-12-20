@@ -1142,7 +1142,12 @@ def run_single_problem(
             details={}
         )
         fault_spec = raw_problem.get("fault_spec")
-        p4_context = run_phase4_pipeline(copy.deepcopy(envelope), fault_spec=fault_spec, is_simulated=simulated_flag)
+        p4_context = run_phase4_pipeline(
+            copy.deepcopy(envelope),
+            fault_spec=fault_spec,
+            is_simulated=simulated_flag,
+            on_event=_emit_stream,
+        )
 
     # 10. Normalize Phase 4 result and record stage outcome events
     p4_sec = _build_phase4_section(p4_context)
@@ -1294,28 +1299,6 @@ def run_single_problem(
         duration_ms=cl["duration_ms"],
         details={"attempted": cl["attempted"], "status": cl["status"]}
     )
-
-    for _stage_name in (
-        "attestation",
-        "before_observations",
-        "fault_setup",
-        "execution",
-        "after_observations",
-        "verification",
-        "rollback",
-        "cleanup",
-    ):
-        _st = p4_sec.get(_stage_name) or {}
-        _emit_stream(
-            "phase4_stage",
-            {
-                "stage": _stage_name,
-                "status": _st.get("status", "UNKNOWN"),
-                "reason_code": _st.get("reason_code", "UNKNOWN"),
-                "duration_ms": float(_st.get("duration_ms", 0.0) or 0.0),
-                "attempted": bool(_st.get("attempted", False)),
-            },
-        )
 
     # 11. Build/store learning episode and record learning event
     episode_db_stored = False

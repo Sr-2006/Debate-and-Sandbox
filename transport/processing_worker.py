@@ -245,6 +245,7 @@ class Laptop2ProcessingWorker:
         """Runs run_mvp_pipeline.py in an isolated subprocess and parses machine-readable summary."""
         cmd = [
             sys.executable,
+            "-u",
             "run_mvp_pipeline.py",
             "--input",
             input_path,
@@ -268,23 +269,29 @@ class Laptop2ProcessingWorker:
             else:
                 env = dict(os.environ)
                 env["AUTOSRE_STREAM_EVENTS_STDOUT"] = "1"
+                env["PYTHONUNBUFFERED"] = "1"
+                env["PYTHONIOENCODING"] = "utf-8"
                 popen_proc = subprocess.Popen(
                     cmd,
                     env=env,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     bufsize=1,
                 )
                 stdout_lines: list[str] = []
                 assert popen_proc.stdout is not None
                 for line in popen_proc.stdout:
                     stdout_lines.append(line)
-                    stripped = line.strip()
-                    if stripped.startswith("[STREAM_EVENT] "):
+                    if line.startswith("[STREAM_EVENT] "):
+                        raw_json = line[len("[STREAM_EVENT] "):].strip()
                         try:
-                            ev = json.loads(stripped[len("[STREAM_EVENT] "):])
-                            on_stream_event(ev["type"], ev.get("data") or {})
+                            ev = json.loads(raw_json)
+                            if isinstance(ev, dict) and isinstance(ev.get("type"), str):
+                                data = ev.get("data")
+                                on_stream_event(ev["type"], data if isinstance(data, dict) else {})
                         except Exception:
                             pass
                 returncode = popen_proc.wait(timeout=self.pipeline_timeout_seconds)

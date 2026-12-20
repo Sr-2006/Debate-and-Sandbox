@@ -119,11 +119,39 @@ def check_attestation(
         }
 
 
-def run_phase4_pipeline(v2_envelope: Dict[str, Any], fault_spec: Optional[Dict[str, Any]] = None, is_simulated: bool = False) -> Dict[str, Any]:
+def run_phase4_pipeline(
+    v2_envelope: Dict[str, Any],
+    fault_spec: Optional[Dict[str, Any]] = None,
+    is_simulated: bool = False,
+    on_event: Optional[Any] = None,
+) -> Dict[str, Any]:
     """
     Executes Phase 4 shadow sandbox in 7 explicit steps and returns structured phase_4 context block.
     """
     start_time = time.perf_counter()
+
+    def _emit_stage(
+        stage: str,
+        status: str,
+        reason_code: str = "",
+        duration_ms: float = 0.0,
+        attempted: bool = True,
+    ) -> None:
+        if on_event is None:
+            return
+        try:
+            on_event(
+                "phase4_stage",
+                {
+                    "stage": stage,
+                    "status": status,
+                    "reason_code": reason_code or status,
+                    "duration_ms": float(duration_ms),
+                    "attempted": bool(attempted),
+                },
+            )
+        except Exception:
+            pass
     simulated_flag = is_simulated or bool(v2_envelope.get("simulated")) or bool(os.environ.get("DEBATE_MOCK_LLM") == "1")
 
     incident_id = v2_envelope.get("incident_id", "case_unknown")
@@ -295,6 +323,12 @@ def run_phase4_pipeline(v2_envelope: Dict[str, Any], fault_spec: Optional[Dict[s
     # Perform real target attestation check
     target_kind_name = target_ref.get("kind", "container") if target_ref else "container"
     attestation = check_attestation(shadow_target, target_kind=target_kind_name, target_ref=target_ref, blocked=False, is_simulated=simulated_flag)
+    _emit_stage(
+        "attestation",
+        "ATTESTED" if attestation.get("attested") else "FAILED",
+        "ATTESTED" if attestation.get("attested") else "ATTESTATION_FAILED",
+        attempted=bool(attestation.get("attempted", True)),
+    )
     if not attestation.get("attested"):
         sm.transition_to("ATTESTATION_FAILED", ReasonCode.ATTESTATION_FAILED, f"Target attestation failed for {shadow_target}")
         duration_ms = int((time.perf_counter() - start_time) * 1000)
@@ -335,6 +369,12 @@ def run_phase4_pipeline(v2_envelope: Dict[str, Any], fault_spec: Optional[Dict[s
             fault_info = {"injected": True, "primitive": primitive, "parameters": f_params, "initial_state": before_state}
         except Exception as e:
             fault_info = {"injected": False, "error": str(e)}
+    _emit_stage(
+        "fault_setup",
+        "INJECTED" if fault_info.get("injected") else "NOT_RUN",
+        "INJECTED" if fault_info.get("injected") else "NO_FAULT_SPEC",
+        attempted=bool(fault_spec and isinstance(fault_spec, dict) and fault_spec.get("fault_type")),
+    )
 
     # Capture before_observations
     before_obs = {}
@@ -360,6 +400,12 @@ def run_phase4_pipeline(v2_envelope: Dict[str, Any], fault_spec: Optional[Dict[s
             pre_state_val = before_obs
     except Exception as e:
         before_obs = {"error": str(e)}
+    _emit_stage(
+        "before_observations",
+        "CAPTURED" if pre_state_val is not None else "FAILED",
+        "CAPTURED" if pre_state_val is not None else "PRECONDITION_FAILED",
+        attempted=True,
+    )
 
     # If before-state cannot be read for mutating capability, do NOT mutate!
     if mode != "OBSERVE" and pre_state_val is None:
@@ -386,6 +432,13 @@ def run_phase4_pipeline(v2_envelope: Dict[str, Any], fault_spec: Optional[Dict[s
     exec_start = time.perf_counter()
     exec_res = executor.execute(shadow_target, intent_type, parameters)
     exec_duration_ms = int((time.perf_counter() - exec_start) * 1000)
+    _emit_stage(
+        "execution",
+        "SUCCESS" if exec_res.get("success") else "FAILED",
+        "EXECUTED" if exec_res.get("success") else "EXECUTION_FAILED",
+        duration_ms=exec_duration_ms,
+        attempted=True,
+    )
 
     # 5. Step 5: OBSERVED_AFTER
     sm.transition_to("OBSERVED_AFTER", ReasonCode.DIAGNOSED, "Capturing target post-state")
@@ -407,6 +460,12 @@ def run_phase4_pipeline(v2_envelope: Dict[str, Any], fault_spec: Optional[Dict[s
         before_obs["attempted"] = True
     if isinstance(after_obs, dict):
         after_obs["attempted"] = True
+    _emit_stage(
+        "after_observations",
+        "CAPTURED" if not after_obs.get("error") else "FAILED",
+        "CAPTURED" if not after_obs.get("error") else "OBSERVATION_FAILED",
+        attempted=True,
+    )
 
     # 6. Step 6: VERIFIED_OR_ROLLED_BACK
     sm.transition_to("VERIFIED_OR_ROLLED_BACK", ReasonCode.DIAGNOSED, "Verifying postconditions and executing rollback if needed")
@@ -414,6 +473,12 @@ def run_phase4_pipeline(v2_envelope: Dict[str, Any], fault_spec: Optional[Dict[s
     if isinstance(ver_res, dict):
         ver_res["attempted"] = True
     passed = bool(ver_res.get("passed", False))
+    _emit_stage(
+        "verification",
+        "PASSED" if passed else "FAILED",
+        "VERIFIED" if passed else "VERIFICATION_FAILED",
+        attempted=True,
+    )
 
     rollback_info = {"attempted": False, "result": None}
     final_status = "SIMULATION_VERIFIED" if simulated_flag else "SANDBOX_VERIFIED"
@@ -491,6 +556,12 @@ def run_phase4_pipeline(v2_envelope: Dict[str, Any], fault_spec: Optional[Dict[s
     else:
         reported_reason = ReasonCode.VERIFICATION_FAILED_ROLLBACK_FAILED
     sm.transition_to("REPORTED", reported_reason, f"Phase 4 completed with status {final_status}")
+    _emit_stage(
+        "rollback",
+        rollback_info.get("status", "COMPLETED" if rollback_info.get("attempted") else "NOT_REQUIRED"),
+        rollback_info.get("reason_code", "ROLLED_BACK" if rollback_info.get("attempted") else "NOT_REQUIRED"),
+        attempted=bool(rollback_info.get("attempted", False)),
+    )
 
 
     # Cleanup fault if injected
@@ -499,6 +570,7 @@ def run_phase4_pipeline(v2_envelope: Dict[str, Any], fault_spec: Optional[Dict[s
             recover_all(shadow_target)
         except Exception:
             pass
+    _emit_stage("cleanup", "COMPLETED", "CLEANED_UP", attempted=True)
 
     duration_ms = int((time.perf_counter() - start_time) * 1000)
 
