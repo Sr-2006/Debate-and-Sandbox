@@ -9,6 +9,7 @@ SUBJECT_TRANSPORT_RECEIVED = "autosre.transport.received.v1"
 # Phase 3 subjects
 SUBJECT_PHASE3_STARTED = "autosre.phase3.started.v1"
 SUBJECT_PHASE3_DEBATE = "autosre.phase3.debate.v1"
+SUBJECT_PHASE3_DEBATE_TURN = "autosre.phase3.debate.turn.v1"
 SUBJECT_PHASE3_COMPLETED = "autosre.phase3.completed.v1"
 
 # RL Advisory (Laptop 2)
@@ -19,6 +20,7 @@ SUBJECT_PHASE4_STARTED = "autosre.phase4.started.v1"
 SUBJECT_PHASE4_ATTESTATION = "autosre.phase4.attestation.v1"
 SUBJECT_PHASE4_EXECUTION = "autosre.phase4.execution.v1"
 SUBJECT_PHASE4_VERIFICATION = "autosre.phase4.verification.v1"
+SUBJECT_PHASE4_STAGE = "autosre.phase4.stage.v1"
 SUBJECT_PHASE4_COMPLETED = "autosre.phase4.completed.v1"
 
 # RL Feedback (Laptop 2)

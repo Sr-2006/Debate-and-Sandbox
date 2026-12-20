@@ -21,7 +21,7 @@ import hashlib
 import argparse
 import subprocess
 from datetime import datetime, timezone
-from typing import Dict, Any, Optional, List
+from typing import Callable, Dict, Any, Optional, List
 
 # Ensure pythonpath includes debate, contracts, and Arse_shadow
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
@@ -829,7 +829,8 @@ def _build_integrity_section(input_hash: str, payload_hash: str) -> dict:
 def run_single_problem(
     problem_path: str,
     reports_base_dir: Optional[str] = None,
-    verification_run_id: Optional[str] = None
+    verification_run_id: Optional[str] = None,
+    on_event: Optional[Callable[[str, Dict[str, Any]], None]] = None,
 ) -> Dict[str, Any]:
     """Runs one problem end-to-end through Phase 3, Phase 4, and generates JSON + Markdown reports via canonical producer."""
     start_dt = datetime.now(timezone.utc)
@@ -892,8 +893,23 @@ def run_single_problem(
     # Normalize problem for downstream pipeline consumers without mutating original input or file
     normalized_problem = normalize_for_pipeline(raw_problem)
 
+    def _emit_stream(ev_type: str, ev_data: Dict[str, Any]) -> None:
+        if on_event is not None:
+            try:
+                on_event(ev_type, ev_data)
+            except Exception:
+                pass
+        elif os.environ.get("AUTOSRE_STREAM_EVENTS_STDOUT") == "1":
+            try:
+                print(
+                    f"[STREAM_EVENT] {json.dumps({'type': ev_type, 'data': ev_data}, separators=(',', ':'))}",
+                    flush=True,
+                )
+            except Exception:
+                pass
+
     # 3. Run DebateManager.run()
-    dm = DebateManager()
+    dm = DebateManager(on_event=_emit_stream)
     p3_res = dm.run(normalized_problem)
     sol = p3_res.get("solution", {})
     p3_status = str(p3_res.get("phase3_status") or "PHASE3_FAILED")
@@ -1278,6 +1294,28 @@ def run_single_problem(
         duration_ms=cl["duration_ms"],
         details={"attempted": cl["attempted"], "status": cl["status"]}
     )
+
+    for _stage_name in (
+        "attestation",
+        "before_observations",
+        "fault_setup",
+        "execution",
+        "after_observations",
+        "verification",
+        "rollback",
+        "cleanup",
+    ):
+        _st = p4_sec.get(_stage_name) or {}
+        _emit_stream(
+            "phase4_stage",
+            {
+                "stage": _stage_name,
+                "status": _st.get("status", "UNKNOWN"),
+                "reason_code": _st.get("reason_code", "UNKNOWN"),
+                "duration_ms": float(_st.get("duration_ms", 0.0) or 0.0),
+                "attempted": bool(_st.get("attempted", False)),
+            },
+        )
 
     # 11. Build/store learning episode and record learning event
     episode_db_stored = False

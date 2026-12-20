@@ -1,0 +1,119 @@
+"""Unit tests for WP3 Part A live debate & Phase 4 stage event streaming."""
+
+import asyncio
+import json
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import jsonschema
+
+from debate.debate_manager import DebateManager
+from shared.subjects import SUBJECT_PHASE3_DEBATE_TURN, SUBJECT_PHASE4_STAGE
+from transport.processing_worker import LiveStreamEventPublisher
+
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_debate_manager_emits_events_and_isolates_callback_errors():
+    """DebateManager emits structured events and never fails if on_event raises."""
+    events = []
+
+    def _on_event(ev_type, data):
+        events.append((ev_type, data))
+        if ev_type == "agent_turn":
+            raise RuntimeError("simulated stream failure")
+
+    with patch("debate.debate_manager.warmup_scoring_engine"), \
+         patch("debate.debate_manager.Optimist") as MockOpt, \
+         patch("debate.debate_manager.Critic") as MockCrit, \
+         patch("debate.debate_manager.FactChecker") as MockFC, \
+         patch("debate.debate_manager.Orchestrator"), \
+         patch("debate.debate_manager.calculate_deterministic_confidence") as mock_score, \
+         patch("debate.debate_manager.DebateLogger") as MockLogger:
+
+        fake_resp = json.dumps({
+            "rca": "PostgreSQL connection pool exhausted",
+            "component": "postgres-db",
+            "confidence": 0.9,
+            "action_commands": ["ALTER SYSTEM SET max_connections = 200;"],
+            "catalog_intent": "postgres.setting.update",
+        })
+        for cls in (MockOpt, MockCrit, MockFC):
+            inst = cls.return_value
+            inst.think_detailed_async = AsyncMock(
+                return_value={"prompt": "p", "response": fake_resp, "latency": 0.12}
+            )
+
+        mock_score.return_value = (
+            90.0,
+            {
+                "safety_violation": False,
+                "semantic_similarity": 0.92,
+                "breakdown": {"consensus": 0.9},
+            },
+        )
+        MockLogger.return_value.save.return_value = ("log.json", "log.md")
+
+        dm = DebateManager(on_event=_on_event)
+        result = asyncio.run(dm.run_async("PostgreSQL connection slots exhausted"))
+
+    assert result["phase3_status"] == "COMPLETED"
+    types = [t for t, _ in events]
+    assert "agent_turn" in types
+    assert "orchestrator" in types
+    assert "score" in types
+    assert "tier" in types
+
+
+def test_live_stream_event_publisher_sequence_lineage_and_schemas():
+    """LiveStreamEventPublisher chains parent_event_id, increments seq, validates schemas, and tolerates NATS errors."""
+    p3_schema = json.loads((REPO_ROOT / "shared" / "contracts" / "phase3_debate_turn_v1.schema.json").read_text(encoding="utf-8"))
+    p4_schema = json.loads((REPO_ROOT / "shared" / "contracts" / "phase4_stage_v1.schema.json").read_text(encoding="utf-8"))
+
+    published = []
+
+    async def _publish(subject, envelope):
+        published.append((subject, envelope))
+        if len(published) == 2:
+            raise ConnectionError("NATS temporary disconnect")
+        return MagicMock(stream="AUTOSRE", seq=len(published))
+
+    pub = MagicMock()
+    pub.publish = AsyncMock(side_effect=_publish)
+
+    stream_pub = LiveStreamEventPublisher(
+        publisher=pub,
+        root_event_id="evt_11111111111111111111111111111111",
+        parent_event_id="evt_00000000000000000000000000000000",
+        correlation_id="corr_22222222222222222222222222222222",
+        incident_id="order-service_51",
+    )
+
+    async def _run():
+        await stream_pub.emit("agent_turn", {"agent": "optimist", "iteration": 1, "confidence": 0.9})
+        await stream_pub.emit("score", {"iteration": 1, "confidence": 90.0})
+        await stream_pub.emit("phase4_stage", {"stage": "attestation", "status": "VERIFIED", "reason_code": "ATTESTED", "duration_ms": 12.0, "attempted": True})
+
+    asyncio.run(_run())
+
+    assert len(published) == 3
+    s1, e1 = published[0]
+    s2, e2 = published[1]
+    s3, e3 = published[2]
+
+    assert s1 == SUBJECT_PHASE3_DEBATE_TURN
+    assert s2 == SUBJECT_PHASE3_DEBATE_TURN
+    assert s3 == SUBJECT_PHASE4_STAGE
+
+    assert e1["payload"]["seq"] == 1
+    assert e2["payload"]["seq"] == 2
+    assert e3["payload"]["seq"] == 3
+
+    assert e1["parent_event_id"] == "evt_00000000000000000000000000000000"
+    assert e2["parent_event_id"] == e1["event_id"]
+    assert e3["parent_event_id"] == e2["event_id"]
+
+    jsonschema.validate(e1, p3_schema)
+    jsonschema.validate(e2, p3_schema)
+    jsonschema.validate(e3, p4_schema)

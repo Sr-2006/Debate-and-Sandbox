@@ -16,7 +16,7 @@ import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Any, Optional, Tuple
+from typing import Callable, Dict, Any, Optional, Tuple
 
 from transport.contracts import ProcessingStatus
 from transport.canonical_json import compute_payload_sha256
@@ -34,12 +34,14 @@ from shared.subjects import (
     SUBJECT_TRANSPORT_RECEIVED,
     SUBJECT_PHASE3_STARTED,
     SUBJECT_PHASE3_DEBATE,
+    SUBJECT_PHASE3_DEBATE_TURN,
     SUBJECT_PHASE3_COMPLETED,
     SUBJECT_RL_LAPTOP2_ADVISORY,
     SUBJECT_PHASE4_STARTED,
     SUBJECT_PHASE4_ATTESTATION,
     SUBJECT_PHASE4_EXECUTION,
     SUBJECT_PHASE4_VERIFICATION,
+    SUBJECT_PHASE4_STAGE,
     SUBJECT_PHASE4_COMPLETED,
     SUBJECT_RL_FEEDBACK,
     SUBJECT_PIPELINE_COMPLETED,
@@ -54,6 +56,57 @@ from rl_engine.feedback import build_rl_feedback_payload
 from transport.report_indexer import update_report_index, extract_targets
 
 logger = logging.getLogger(__name__)
+
+
+class LiveStreamEventPublisher:
+    """Publishes per-turn Phase 3 and per-stage Phase 4 streaming events over NATS."""
+
+    def __init__(
+        self,
+        publisher: Optional[EventPublisher],
+        root_event_id: str,
+        parent_event_id: Optional[str],
+        correlation_id: str,
+        incident_id: str,
+    ) -> None:
+        self.publisher = publisher
+        self.root_event_id = root_event_id
+        self.last_event_id = parent_event_id
+        self.correlation_id = correlation_id
+        self.incident_id = incident_id
+        self.seq = 0
+
+    def build_stream_event(self, ev_type: str, ev_data: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
+        self.seq += 1
+        is_phase4 = ev_type == "phase4_stage"
+        subject = SUBJECT_PHASE4_STAGE if is_phase4 else SUBJECT_PHASE3_DEBATE_TURN
+        payload = dict(ev_data or {})
+        payload["stream_type"] = ev_type
+        payload["seq"] = self.seq
+
+        envelope = build_event_envelope(
+            event_type=subject,
+            root_event_id=self.root_event_id,
+            parent_event_id=self.last_event_id,
+            correlation_id=self.correlation_id,
+            incident_id=self.incident_id,
+            phase="phase4" if is_phase4 else "phase3",
+            component="shadow_sandbox" if is_phase4 else "debate_manager",
+            status=str(payload.get("status", "RUNNING")),
+            payload=payload,
+            source_engine="laptop2",
+        )
+        self.last_event_id = envelope["event_id"]
+        return subject, envelope
+
+    async def emit(self, ev_type: str, ev_data: Dict[str, Any]) -> None:
+        subject, envelope = self.build_stream_event(ev_type, ev_data)
+        if not self.publisher:
+            return
+        try:
+            await self.publisher.publish(subject, envelope)
+        except Exception as exc:
+            logger.warning(f"Failed to stream {subject} (seq={self.seq}): {exc}")
 
 
 class Laptop2ProcessingWorker:
@@ -184,7 +237,11 @@ class Laptop2ProcessingWorker:
         except Exception as e:
             return False, f"Failed verifying staged file immutability: {e}"
 
-    def _run_pipeline_subprocess(self, input_path: str) -> Tuple[int, str, str, Optional[Dict[str, Any]]]:
+    def _run_pipeline_subprocess(
+        self,
+        input_path: str,
+        on_stream_event: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+    ) -> Tuple[int, str, str, Optional[Dict[str, Any]]]:
         """Runs run_mvp_pipeline.py in an isolated subprocess and parses machine-readable summary."""
         cmd = [
             sys.executable,
@@ -197,16 +254,42 @@ class Laptop2ProcessingWorker:
             cmd.extend(["--reports-dir", self.reports_base_dir])
 
         try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=self.pipeline_timeout_seconds,
-                check=False
-            )
-            stdout = proc.stdout or ""
-            stderr = proc.stderr or ""
-            returncode = proc.returncode
+            if on_stream_event is None:
+                proc = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=self.pipeline_timeout_seconds,
+                    check=False
+                )
+                stdout = proc.stdout or ""
+                stderr = proc.stderr or ""
+                returncode = proc.returncode
+            else:
+                env = dict(os.environ)
+                env["AUTOSRE_STREAM_EVENTS_STDOUT"] = "1"
+                popen_proc = subprocess.Popen(
+                    cmd,
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    bufsize=1,
+                )
+                stdout_lines: list[str] = []
+                assert popen_proc.stdout is not None
+                for line in popen_proc.stdout:
+                    stdout_lines.append(line)
+                    stripped = line.strip()
+                    if stripped.startswith("[STREAM_EVENT] "):
+                        try:
+                            ev = json.loads(stripped[len("[STREAM_EVENT] "):])
+                            on_stream_event(ev["type"], ev.get("data") or {})
+                        except Exception:
+                            pass
+                returncode = popen_proc.wait(timeout=self.pipeline_timeout_seconds)
+                stderr = popen_proc.stderr.read() if popen_proc.stderr else ""
+                stdout = "".join(stdout_lines)
 
             # Extract [PIPELINE_RESULT_JSON] block
             summary_dict = None
@@ -436,8 +519,37 @@ class Laptop2ProcessingWorker:
         )
         current_parent_event_id = p3_started_id
 
-        # Step 3: Run pipeline subprocess
-        returncode, stdout, stderr, summary_dict = self._run_pipeline_subprocess(input_path)
+        # Step 3: Run pipeline subprocess (stream debate/shadow events live when publisher is active)
+        if publisher:
+            loop = asyncio.get_running_loop()
+            stream_pub = LiveStreamEventPublisher(
+                publisher=publisher,
+                root_event_id=root_event_id,
+                parent_event_id=current_parent_event_id,
+                correlation_id=correlation_id,
+                incident_id=incident_id,
+            )
+            stream_futures: list[Any] = []
+
+            def _forward_stream_event(ev_type: str, ev_data: Dict[str, Any]) -> None:
+                try:
+                    fut = asyncio.run_coroutine_threadsafe(stream_pub.emit(ev_type, ev_data), loop)
+                    stream_futures.append(fut)
+                except Exception:
+                    pass
+
+            returncode, stdout, stderr, summary_dict = await asyncio.to_thread(
+                self._run_pipeline_subprocess,
+                input_path,
+                _forward_stream_event,
+            )
+            for fut in stream_futures:
+                try:
+                    await asyncio.wrap_future(fut)
+                except Exception:
+                    pass
+        else:
+            returncode, stdout, stderr, summary_dict = self._run_pipeline_subprocess(input_path)
 
         # Step 3b: Verify file immutability immediately after subprocess finishes
         is_immutable, immut_err = self._verify_file_immutability(input_path, raw_sha_before)

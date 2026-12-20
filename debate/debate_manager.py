@@ -1,5 +1,6 @@
 import time
 import asyncio
+from typing import Any, Callable, Optional
 from orchestrator import Orchestrator
 from agents.optimist import Optimist
 from agents.critic import Critic
@@ -19,7 +20,8 @@ from config import (
 class DebateManager:
     """Coordinates parallel async agent reasoning, high-dimensional semantic scoring, defensive shell linter, and 3-tier routing."""
     
-    def __init__(self):
+    def __init__(self, on_event: Optional[Callable[[str, dict[str, Any]], None]] = None):
+        self.on_event = on_event
         # 1. Instant-On Boot Warmup
         warmup_scoring_engine()
         self.optimist = Optimist()
@@ -31,6 +33,14 @@ class DebateManager:
             "critic": self.critic,
             "fact_checker": self.fact_checker
         }
+
+    def _emit(self, event_type: str, data: dict[str, Any]) -> None:
+        if self.on_event is None:
+            return
+        try:
+            self.on_event(event_type, data)
+        except Exception:
+            pass
 
     @staticmethod
     def safe_parse_json(text: str) -> dict:
@@ -99,6 +109,7 @@ class DebateManager:
                             for t in pending:
                                 t.cancel()
                             print(f"[Fast Path] Early consensus detected (overlap={overlap:.2f}). Skipping third agent.")
+                            self._emit("fast_path", {"overlap": round(float(overlap), 4)})
 
                 if fast_path:
                     r1_detailed = {name: t.result() for name, t in tasks.items() if t in done}
@@ -116,11 +127,22 @@ class DebateManager:
                         response=parsed_json,
                         latency=meta["latency"]
                     )
+                    self._emit("agent_turn", {
+                        "agent": agent_name,
+                        "iteration": iteration,
+                        "root_cause": parsed_json.get("rca", ""),
+                        "component": parsed_json.get("component", ""),
+                        "confidence": parsed_json.get("confidence"),
+                        "action_commands": parsed_json.get("action_commands", []),
+                        "latency_s": round(float(meta.get("latency", 0.0)), 3),
+                        "parse_ok": "error" not in parsed_json,
+                    })
             else:
                 # Iteration 2: Selective Re-sampling of Outlier Agent
                 round_2_executed = True
                 outlier_name = meta_info.get("outlier_agent") or "critic"
                 print(f"[Selective Re-sampling] Re-running outlier agent: {outlier_name.upper()}")
+                self._emit("resample", {"agent": outlier_name, "iteration": iteration})
 
                 failed_rc = orchestration_result["solution"].get("consensus_rc", "Unknown Root Cause")
 
@@ -159,6 +181,16 @@ class DebateManager:
                     response=parsed_outlier,
                     latency=outlier_meta["latency"]
                 )
+                self._emit("agent_turn", {
+                    "agent": outlier_name,
+                    "iteration": iteration,
+                    "root_cause": parsed_outlier.get("rca", ""),
+                    "component": parsed_outlier.get("component", ""),
+                    "confidence": parsed_outlier.get("confidence"),
+                    "action_commands": parsed_outlier.get("action_commands", []),
+                    "latency_s": round(float(outlier_meta.get("latency", 0.0)), 3),
+                    "parse_ok": "error" not in parsed_outlier,
+                })
 
             # Extract lean problem header for Orchestrator
             header_lines = [line for line in formatted_problem.splitlines() if line.startswith("- **Target Service**") or line.startswith("### INCIDENT CONTEXT")]
@@ -258,6 +290,13 @@ class DebateManager:
                 orchestration_result["solution"],
                 problem_telemetry=formatted_problem
             )
+            _sol = orchestration_result.get("solution") or {}
+            self._emit("orchestrator", {
+                "iteration": iteration,
+                "consensus_rc": _sol.get("consensus_rc") or _sol.get("root_cause", ""),
+                "consensus_quality": _sol.get("consensus_quality"),
+                "action_commands": _sol.get("action_commands", []),
+            })
 
             # Record model claimed confidence vs authoritative deterministic confidence
             model_claimed = orchestration_result["solution"].get("confidence")
@@ -274,32 +313,48 @@ class DebateManager:
             if meta_info["safety_violation"]:
                 calc_confidence = max(0, min(64, calc_confidence))
                 print(f"[DEFENSIVE SHELL VETO] {meta_info['veto_reason']}. Command: '{meta_info['blocked_command']}'. Capped at {calc_confidence}%")
+                self._emit("safety_veto", {
+                    "reason": meta_info.get("veto_reason", ""),
+                    "blocked_command": meta_info.get("blocked_command", ""),
+                    "layer": meta_info.get("veto_layer", "defensive_shell"),
+                })
 
             orchestration_result["solution"]["calculated_confidence"] = calc_confidence
             orchestration_result["solution"]["safety_violation"] = meta_info["safety_violation"]
             orchestration_result["solution"]["scoring_metadata"] = meta_info
 
             print(f"[Semantic Scoring] Iteration {iteration} Calibrated Score: {calc_confidence}% | Safety Veto: {meta_info['safety_violation']} | Similarity: {meta_info['semantic_similarity']}")
+            self._emit("score", {
+                "iteration": iteration,
+                "confidence": calc_confidence,
+                "breakdown": meta_info.get("breakdown", {}),
+                "semantic_similarity": meta_info.get("semantic_similarity"),
+            })
 
             # STEP 4: Decision Tree Routing (Evaluated AFTER Penalties & Veto Calibration)
             if meta_info["safety_violation"]:
                 execution_tier = "TIER_2_SHADOW_SANDBOX"
                 print("[TIER 2] Shadow Sandbox Routing (Safety Veto Triggered)")
+                self._emit("tier", {"tier": execution_tier, "confidence": calc_confidence, "reason": "safety_veto"})
                 break
             elif calc_confidence >= AUTONOMOUS_THRESHOLD:
                 execution_tier = "TIER_1_AUTONOMOUS_EXECUTION"
                 print(f"[TIER 1] Autonomous Execution Approved ({calc_confidence}% >= {AUTONOMOUS_THRESHOLD}%)")
+                self._emit("tier", {"tier": execution_tier, "confidence": calc_confidence, "reason": "autonomous_threshold"})
                 break
             elif calc_confidence >= SANDBOX_THRESHOLD:
                 execution_tier = "TIER_2_SHADOW_SANDBOX"
                 print(f"[TIER 2] Shadow Sandbox Routing ({calc_confidence}% in [{SANDBOX_THRESHOLD}, {AUTONOMOUS_THRESHOLD - 1}])")
+                self._emit("tier", {"tier": execution_tier, "confidence": calc_confidence, "reason": "sandbox_threshold"})
                 break
             else:
                 execution_tier = "TIER_3_RE_ITERATION"
                 print(f"[TIER 3] Re-iteration Triggered ({calc_confidence}% < {SANDBOX_THRESHOLD}%)")
+                self._emit("tier", {"tier": execution_tier, "confidence": calc_confidence, "reason": "re_iteration_threshold"})
 
             if iteration == max_iterations:
                 execution_tier = "TIER_2_SHADOW_SANDBOX"
+                self._emit("tier", {"tier": execution_tier, "confidence": calc_confidence, "reason": "max_iterations"})
                 break
 
         total_latency = time.perf_counter() - pipeline_start
