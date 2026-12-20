@@ -93,15 +93,21 @@ def extract_targets(
         return None, None
 
     # Logical target
+    p3 = report_data.get("phase_3") or {}
+    sel_intent = p3.get("selected_intent") or {}
+    sel_target_ref = sel_intent.get("target_ref") or {}
+    prob = report_data.get("problem") or {}
+    prob_target = prob.get("target") or {}
+    p4 = report_data.get("phase_4") or {}
+    p4_target = p4.get("target") or {}
     logical_target = (
-        report_data.get("phase_3", {}).get("selected_intent", {}).get("target_ref", {}).get("canonical_name")
-        or report_data.get("problem", {}).get("target", {}).get("canonical_name")
-        or report_data.get("phase_4", {}).get("target", {}).get("canonical_name")
+        sel_target_ref.get("canonical_name")
+        or prob_target.get("canonical_name")
+        or p4_target.get("canonical_name")
     )
 
     # Authoritative physical execution target
-    p4 = report_data.get("phase_4", {})
-    exec_sec = p4.get("execution", {})
+    exec_sec = p4.get("execution") or {}
     exec_res = exec_sec.get("result")
 
     physical_target = None
@@ -109,7 +115,7 @@ def extract_targets(
         physical_target = exec_res.get("target")
     elif isinstance(exec_sec.get("target"), str):
         physical_target = exec_sec.get("target")
-    elif p4.get("attestation", {}).get("reason"):
+    elif (p4.get("attestation") or {}).get("reason"):
         att_reason = p4["attestation"]["reason"]
         if "shadow-postgres-db" in att_reason:
             physical_target = "shadow-postgres-db"
