@@ -149,3 +149,34 @@ def test_subprocess_stream_parser_ignores_midline_and_invalid_json(tmp_path):
     assert kwargs["env"]["PYTHONUNBUFFERED"] == "1"
     assert kwargs["env"]["PYTHONIOENCODING"] == "utf-8"
     assert kwargs["encoding"] == "utf-8"
+
+
+def test_live_stream_publisher_counts_failed_publishes():
+    """LiveStreamEventPublisher increments failed_count when publish_event raises."""
+    from transport.processing_worker import LiveStreamEventPublisher
+
+    class FlakyPub:
+        def __init__(self):
+            self.calls = 0
+
+        async def publish_event(self, subject, envelope):
+            self.calls += 1
+            if self.calls % 2 == 1:
+                raise RuntimeError("nats disconnected")
+
+    stream_pub = LiveStreamEventPublisher(
+        publisher=FlakyPub(),
+        root_event_id="evt_" + "0" * 32,
+        parent_event_id="evt_" + "0" * 32,
+        correlation_id="corr_" + "0" * 32,
+        incident_id="case_01",
+    )
+
+    async def run():
+        await stream_pub.emit("agent_turn", {"agent": "optimist"})
+        await stream_pub.emit("agent_turn", {"agent": "critic"})
+        await stream_pub.emit("phase4_stage", {"stage": "replay"})
+
+    asyncio.run(run())
+    assert stream_pub.seq == 3
+    assert stream_pub.failed_count == 2

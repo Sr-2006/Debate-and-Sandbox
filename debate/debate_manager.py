@@ -89,54 +89,58 @@ class DebateManager:
 
             if iteration == 1:
                 # Early-consensus fast path: launch agents as tasks so we can
-                # cancel the third if the first two already agree strongly.
+                # emit each agent's turn as soon as it finishes and cancel the
+                # third if the first two already agree strongly.
                 tasks = {
                     "optimist": asyncio.create_task(self.optimist.think_detailed_async(formatted_problem)),
                     "critic": asyncio.create_task(self.critic.think_detailed_async(formatted_problem)),
                     "fact_checker": asyncio.create_task(self.fact_checker.think_detailed_async(formatted_problem)),
                 }
-                done, pending = await asyncio.wait(tasks.values(), return_when=asyncio.FIRST_COMPLETED)
-
+                task_to_name = {t: name for name, t in tasks.items()}
+                pending = set(tasks.values())
+                r1_detailed = {}
                 fast_path = False
-                if len(done) >= 2:
-                    completed = [t.result() for t in done]
-                    parsed_pair = [self.safe_parse_json(m["response"]) for m in completed]
-                    kw_sets = [extract_keywords(p.get("rca", "") or p.get("triage", "")) for p in parsed_pair]
-                    if len(kw_sets) == 2 and kw_sets[0] and kw_sets[1]:
-                        overlap = len(kw_sets[0] & kw_sets[1]) / max(1, len(kw_sets[0] | kw_sets[1]))
-                        if overlap > 0.6:
-                            fast_path = True
-                            for t in pending:
-                                t.cancel()
-                            print(f"[Fast Path] Early consensus detected (overlap={overlap:.2f}). Skipping third agent.")
-                            self._emit("fast_path", {"overlap": round(float(overlap), 4)})
 
-                if fast_path:
-                    r1_detailed = {name: t.result() for name, t in tasks.items() if t in done}
-                else:
-                    r1_detailed = {name: await t for name, t in tasks.items()}
+                while pending:
+                    done_batch, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                    for task in done_batch:
+                        agent_name = task_to_name[task]
+                        meta = task.result()
+                        r1_detailed[agent_name] = meta
+                        parsed_json = self.safe_parse_json(meta["response"])
+                        agent_responses[agent_name] = parsed_json
+                        logger.log_round1(
+                            agent_name=agent_name,
+                            prompt=meta["prompt"],
+                            response=parsed_json,
+                            latency=meta["latency"]
+                        )
+                        self._emit("agent_turn", {
+                            "agent": agent_name,
+                            "iteration": iteration,
+                            "root_cause": parsed_json.get("rca", ""),
+                            "component": parsed_json.get("component", ""),
+                            "confidence": parsed_json.get("confidence"),
+                            "action_commands": parsed_json.get("action_commands", []),
+                            "latency_s": round(float(meta.get("latency", 0.0)), 3),
+                            "parse_ok": "error" not in parsed_json,
+                        })
+
+                    if not fast_path and len(r1_detailed) >= 2 and pending:
+                        parsed_pair = [agent_responses[name] for name in list(r1_detailed.keys())[:2]]
+                        kw_sets = [extract_keywords(p.get("rca", "") or p.get("triage", "")) for p in parsed_pair]
+                        if len(kw_sets) == 2 and kw_sets[0] and kw_sets[1]:
+                            overlap = len(kw_sets[0] & kw_sets[1]) / max(1, len(kw_sets[0] | kw_sets[1]))
+                            if overlap > 0.6:
+                                fast_path = True
+                                for t in pending:
+                                    t.cancel()
+                                await asyncio.gather(*pending, return_exceptions=True)
+                                pending.clear()
+                                print(f"[Fast Path] Early consensus detected (overlap={overlap:.2f}). Skipping third agent.")
+                                self._emit("fast_path", {"overlap": round(float(overlap), 4)})
 
                 r1_time = time.perf_counter() - iter_start
-
-                for agent_name, meta in r1_detailed.items():
-                    parsed_json = self.safe_parse_json(meta["response"])
-                    agent_responses[agent_name] = parsed_json
-                    logger.log_round1(
-                        agent_name=agent_name,
-                        prompt=meta["prompt"],
-                        response=parsed_json,
-                        latency=meta["latency"]
-                    )
-                    self._emit("agent_turn", {
-                        "agent": agent_name,
-                        "iteration": iteration,
-                        "root_cause": parsed_json.get("rca", ""),
-                        "component": parsed_json.get("component", ""),
-                        "confidence": parsed_json.get("confidence"),
-                        "action_commands": parsed_json.get("action_commands", []),
-                        "latency_s": round(float(meta.get("latency", 0.0)), 3),
-                        "parse_ok": "error" not in parsed_json,
-                    })
             else:
                 # Iteration 2: Selective Re-sampling of Outlier Agent
                 round_2_executed = True

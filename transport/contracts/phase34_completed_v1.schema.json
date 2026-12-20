@@ -31,6 +31,10 @@
       "type": "string",
       "enum": ["autosre.phase34.completed"]
     },
+    "stream_publish_failures": {
+      "type": "integer",
+      "minimum": 0
+    },
     "incident_id": {
       "type": "string",
       "minLength": 1

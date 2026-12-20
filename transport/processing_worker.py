@@ -75,6 +75,7 @@ class LiveStreamEventPublisher:
         self.correlation_id = correlation_id
         self.incident_id = incident_id
         self.seq = 0
+        self.failed_count = 0
 
     def build_stream_event(self, ev_type: str, ev_data: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
         self.seq += 1
@@ -106,6 +107,7 @@ class LiveStreamEventPublisher:
         try:
             await self.publisher.publish_event(subject, envelope)
         except Exception as exc:
+            self.failed_count += 1
             logger.warning(f"Failed to stream {subject} (seq={self.seq}): {exc}")
 
 
@@ -370,7 +372,8 @@ class Laptop2ProcessingWorker:
         parent_event_id: str,
         correlation_id: str,
         input_payload_hash: str,
-        report_path: str
+        report_path: str,
+        stream_publish_failures: int = 0
     ) -> Dict[str, Any]:
         """Publishes legacy autosre.phase34.completed.v1 event for backward compatibility."""
         event = build_phase34_completed_event(
@@ -380,6 +383,7 @@ class Laptop2ProcessingWorker:
             input_payload_sha256=input_payload_hash,
             report_path=report_path
         )
+        event["stream_publish_failures"] = int(stream_publish_failures)
 
         publisher = Laptop2ResultPublisher(
             nats_url=self.nats_url,
@@ -527,6 +531,7 @@ class Laptop2ProcessingWorker:
         current_parent_event_id = p3_started_id
 
         # Step 3: Run pipeline subprocess (stream debate/shadow events live when publisher is active)
+        stream_publish_failures = 0
         if publisher:
             loop = asyncio.get_running_loop()
             stream_pub = LiveStreamEventPublisher(
@@ -555,6 +560,7 @@ class Laptop2ProcessingWorker:
                     await asyncio.wrap_future(fut)
                 except Exception:
                     pass
+            stream_publish_failures = stream_pub.failed_count
         else:
             returncode, stdout, stderr, summary_dict = self._run_pipeline_subprocess(input_path)
 
@@ -1000,7 +1006,8 @@ class Laptop2ProcessingWorker:
                 parent_event_id=event_id,
                 correlation_id=correlation_id,
                 input_payload_hash=input_payload_hash,
-                report_path=report_path
+                report_path=report_path,
+                stream_publish_failures=stream_publish_failures
             )
             result_event = pub_info["event"]
             pub_result = pub_info["publish_result"]
