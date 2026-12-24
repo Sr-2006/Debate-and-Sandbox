@@ -10,7 +10,7 @@ BASE_DIR = Path(__file__).resolve().parent
 
 WORKER_MODEL = os.environ.get("WORKER_MODEL", "qwen2.5:3b")
 MODEL_NAME = WORKER_MODEL
-ORCHESTRATOR_MODEL = os.environ.get("ORCHESTRATOR_MODEL", "qwen2.5:7b")
+ORCHESTRATOR_MODEL = os.environ.get("DEBATE_ORCHESTRATOR_MODEL") or os.environ.get("ORCHESTRATOR_MODEL", "qwen2.5:7b")
 OLLAMA_API_URL = "http://localhost:11434/api/chat"
 
 # Ollama GPU VRAM Warmup Payload (Keeps model resident for 30 mins)

@@ -322,6 +322,8 @@ def run_phase4_pipeline(
 
     # Perform real target attestation check
     target_kind_name = target_ref.get("kind", "container") if target_ref else "container"
+    if str(intent_type).startswith("container.") and target_kind_name == "service":
+        target_kind_name = "container"
     attestation = check_attestation(shadow_target, target_kind=target_kind_name, target_ref=target_ref, blocked=False, is_simulated=simulated_flag)
     _emit_stage(
         "attestation",
